@@ -77,7 +77,7 @@ func NewServer(port, dir, authPasswd string, forceRecord, recording *atomic.Bool
 		panic(fmt.Sprintf("failed to parse index template: %v", err))
 	}
 
-	s := Server{ //nolint:exhaustruct
+	s := Server{ //nolint:exhaustruct_v5
 		dir:            dir,
 		template:       t,
 		warnCapacity:   80, //nolint:mnd
@@ -98,7 +98,7 @@ func NewServer(port, dir, authPasswd string, forceRecord, recording *atomic.Bool
 		recordHandler := http.HandlerFunc(s.ForceRecordHandler)
 		if authPasswd != "" {
 			// apply rate limiter (1 req/sec) to prevent brute force when auth is enabled
-			lmt := tollbooth.NewLimiter(1, &limiter.ExpirableOptions{DefaultExpirationTTL: time.Hour}) //nolint:exhaustruct // ExpireJobInterval is deprecated
+			lmt := tollbooth.NewLimiter(1, &limiter.ExpirableOptions{DefaultExpirationTTL: time.Hour}) //nolint:exhaustruct_v5 // ExpireJobInterval is deprecated
 			// periodically evict expired token buckets to prevent memory growth from one-off IPs
 			go func() {
 				ticker := time.NewTicker(30 * time.Minute) //nolint:mnd
@@ -118,7 +118,7 @@ func NewServer(port, dir, authPasswd string, forceRecord, recording *atomic.Bool
 		}
 	}
 
-	s.srv = &http.Server{ //nolint:exhaustruct
+	s.srv = &http.Server{ //nolint:exhaustruct_v5
 		Addr:              ":" + port,
 		Handler:           router,
 		ReadTimeout:       5 * time.Second,
@@ -272,7 +272,7 @@ func (s *Server) checkAuth(r *http.Request) bool {
 	// check form value first (web UI)
 	if pwd := r.PostFormValue("password"); pwd != "" {
 		if err := bcrypt.CompareHashAndPassword([]byte(s.authPasswd), []byte(pwd)); err != nil {
-			slog.Warn("auth failed", slog.String("source", "form"), slog.String("err", err.Error())) //nolint:gosec // error from bcrypt is not user-controlled
+			slog.Warn("auth failed", slog.String("source", "form"), slog.String("err", err.Error()))
 			return false
 		}
 		return true
@@ -281,7 +281,7 @@ func (s *Server) checkAuth(r *http.Request) bool {
 	// check basic auth header (curl/API)
 	if _, pwd, ok := r.BasicAuth(); ok {
 		if err := bcrypt.CompareHashAndPassword([]byte(s.authPasswd), []byte(pwd)); err != nil {
-			slog.Warn("auth failed", slog.String("source", "basic-auth"), slog.String("err", err.Error())) //nolint:gosec // error from bcrypt is not user-controlled
+			slog.Warn("auth failed", slog.String("source", "basic-auth"), slog.String("err", err.Error()))
 			return false
 		}
 		return true
@@ -317,7 +317,7 @@ func (s *Server) checkHealth() error {
 }
 
 func getCapacity(dir string) (int, error) {
-	stats := &syscall.Statfs_t{} //nolint:exhaustruct
+	stats := &syscall.Statfs_t{} //nolint:exhaustruct_v5
 
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -415,7 +415,7 @@ func (s *Server) DownloadFileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("download") {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", file))
 	}
-	http.ServeFile(w, r, filePath)
+	http.ServeFile(w, r, filePath) //nolint:gosec // path components validated above
 }
 
 // LiveStreamHandler streams the currently recording file from its current write position.
@@ -595,7 +595,7 @@ func zipEntry(w *zip.Writer, dir string, entry os.DirEntry) (err error) {
 		}
 	}()
 
-	hdr := &zip.FileHeader{Name: entry.Name(), Method: zip.Deflate, Modified: info.ModTime()} //nolint:exhaustruct // the rest is filled in by the writer
+	hdr := &zip.FileHeader{Name: entry.Name(), Method: zip.Deflate, Modified: info.ModTime()} //nolint:exhaustruct_v5 // the rest is filled in by the writer
 	dst, err := w.CreateHeader(hdr)
 	if err != nil {
 		return fmt.Errorf("create zip entry %s: %w", entry.Name(), err)
