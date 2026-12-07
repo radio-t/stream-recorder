@@ -89,7 +89,7 @@ func main() {
 	})
 
 	cfg := newRunConfig(opts.Schedule, opts.NewsAPI)
-	state := &recordingState{forceRecord: &forceRecord, recording: &recording} //nolint:exhaustruct // wasInWindow, pollCount start at zero
+	state := &recordingState{forceRecord: &forceRecord, recording: &recording} //nolint:exhaustruct_v5 // wasInWindow, pollCount start at zero
 
 	wg.Add(1)
 	go func() {
@@ -136,7 +136,7 @@ type recordingState struct {
 
 // newRunConfig creates a runConfig with standard defaults, optionally enabling chapter tracking.
 func newRunConfig(schedule bool, newsAPI string) runConfig {
-	cfg := runConfig{ //nolint:exhaustruct // newChapterTracker set conditionally below
+	cfg := runConfig{ //nolint:exhaustruct_v5 // newChapterTracker set conditionally below
 		schedule:       schedule,
 		tickInterval:   5 * time.Second, //nolint:mnd
 		nowFn:          time.Now,
@@ -322,7 +322,7 @@ func makeScheduleStatusFn(schedule bool) func() server.ScheduleStatus {
 	return func() server.ScheduleStatus {
 		now := time.Now()
 		if !inScheduleWindow(now) {
-			return server.ScheduleStatus{} //nolint:exhaustruct // zero value means outside window
+			return server.ScheduleStatus{} //nolint:exhaustruct_v5 // zero value means outside window
 		}
 		ttShow := timeToShow(now)
 		status := "show in progress"

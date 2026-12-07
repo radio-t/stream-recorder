@@ -41,7 +41,7 @@ type ChapterTracker struct {
 // NewChapterTracker creates a new chapter tracker with the given news provider, time function
 // and show start hour (UTC). Topics activated before the show start hour are treated as stale.
 func NewChapterTracker(news NewsProvider, nowFn func() time.Time, showStartHour int) *ChapterTracker {
-	return &ChapterTracker{ //nolint:exhaustruct // mu and chapters use zero values
+	return &ChapterTracker{ //nolint:exhaustruct_v5 // mu and chapters use zero values
 		news:          news,
 		nowFn:         nowFn,
 		showStartHour: showStartHour,
