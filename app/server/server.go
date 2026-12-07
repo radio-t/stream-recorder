@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -401,12 +402,25 @@ func (s *Server) DownloadFileHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	filePath := filepath.Join(s.dir, folder, file)
-	if !isSubPath(s.dir, filePath) {
+	if !isSubPath(s.dir, filepath.Join(s.dir, folder, file)) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
-	fi, err := os.Stat(filePath) //nolint:gosec,nolintlint // path components validated above
+
+	// opened through os.Root, so a symbolic link cannot lead out of the recordings directory
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer root.Close() //nolint:errcheck // read-only handle
+	f, err := root.Open(filepath.Join(folder, file))
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close() //nolint:errcheck // read-only handle
+	fi, err := f.Stat()
 	if err != nil || fi.IsDir() {
 		http.NotFound(w, r)
 		return
@@ -415,7 +429,7 @@ func (s *Server) DownloadFileHandler(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("download") {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", file))
 	}
-	http.ServeFile(w, r, filePath) //nolint:gosec // path components validated above
+	http.ServeContent(w, r, file, fi.ModTime(), f)
 }
 
 // LiveStreamHandler streams the currently recording file from its current write position.
@@ -504,12 +518,19 @@ func (s *Server) tailFile(f *os.File, w http.ResponseWriter, r *http.Request, fl
 // DownloadEpisodeHandler zips files for a single episode directory and downloads it
 func (s *Server) DownloadEpisodeHandler(w http.ResponseWriter, r *http.Request) {
 	folder := r.PathValue("folder")
-	dirPath := filepath.Join(s.dir, folder)
-	if !validPathSegment(folder) || !isSubPath(s.dir, dirPath) {
+	if !validPathSegment(folder) || !isSubPath(s.dir, filepath.Join(s.dir, folder)) {
 		http.Error(w, "invalid episode", http.StatusBadRequest)
 		return
 	}
-	fi, err := os.Stat(dirPath) //nolint:gosec,nolintlint // path validated above
+
+	// opened through os.Root, so a symbolic link cannot lead out of the recordings directory
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer root.Close() //nolint:errcheck // read-only handle
+	fi, err := root.Stat(folder)
 	if err != nil || !fi.IsDir() {
 		http.NotFound(w, r)
 		return
@@ -520,7 +541,7 @@ func (s *Server) DownloadEpisodeHandler(w http.ResponseWriter, r *http.Request) 
 
 	probe := &responseProbe{w: w, written: false}
 	writer := newEpisodeArchive(probe)
-	if err := zipDir(writer, dirPath); err != nil {
+	if err := zipEpisode(writer, root, folder); err != nil {
 		slog.Error("error zipping episode dir", slog.Any("error", err))
 		if !probe.written {
 			// nothing reached the client, so the status is still ours to choose
@@ -560,14 +581,25 @@ func newEpisodeArchive(w io.Writer) *zip.Writer {
 	return zip.NewWriter(w)
 }
 
-// zipDir writes all regular files from dir into the zip writer, skipping directories and .tmp files.
-func zipDir(w *zip.Writer, dir string) error {
-	entries, err := os.ReadDir(dir)
+// zipEpisode writes the regular files of the episode directory under root into the zip writer.
+func zipEpisode(w *zip.Writer, root *os.Root, folder string) error {
+	dir, err := root.OpenRoot(folder)
+	if err != nil {
+		return fmt.Errorf("open episode dir: %w", err)
+	}
+	defer dir.Close() //nolint:errcheck // read-only handle
+	return zipDir(w, dir)
+}
+
+// zipDir writes all regular files from dir into the zip writer, skipping directories, symbolic
+// links and .tmp files.
+func zipDir(w *zip.Writer, dir *os.Root) error {
+	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("read dir: %w", err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || strings.HasSuffix(entry.Name(), ".tmp") {
+		if !entry.Type().IsRegular() || strings.HasSuffix(entry.Name(), ".tmp") {
 			continue // skip transient temp files (e.g. chapter injection)
 		}
 		if err := zipEntry(w, dir, entry); err != nil {
@@ -579,13 +611,13 @@ func zipDir(w *zip.Writer, dir string) error {
 
 // zipEntry copies a single file into the archive, carrying over the file's modification time,
 // which zip.Writer.Create would otherwise leave at the start of the DOS epoch.
-func zipEntry(w *zip.Writer, dir string, entry os.DirEntry) (err error) {
+func zipEntry(w *zip.Writer, dir *os.Root, entry fs.DirEntry) (err error) {
 	info, err := entry.Info()
 	if err != nil {
 		return fmt.Errorf("stat %s: %w", entry.Name(), err)
 	}
 
-	src, err := os.Open(filepath.Join(dir, entry.Name())) //nolint:gosec // caller validates dir
+	src, err := dir.Open(entry.Name())
 	if err != nil {
 		return fmt.Errorf("open %s: %w", entry.Name(), err)
 	}

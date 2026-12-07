@@ -423,17 +423,25 @@ func TestZipDir_ReportsWriteFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "rt999_2025-01-01.mp3"), payload, 0o600))
 
-	err = zipDir(newEpisodeArchive(failingWriter{}), dir)
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	err = zipDir(newEpisodeArchive(failingWriter{}), root)
 	require.Error(t, err, "a failed write must be reported instead of producing a short archive")
 	require.ErrorIs(t, err, errWriteFailed)
 	assert.Contains(t, err.Error(), "copy rt999_2025-01-01.mp3",
 		"the failure should come from copying the file, not from creating the entry")
 }
 
-func TestZipDir_ReportsUnreadableDir(t *testing.T) {
+func TestZipEpisode_ReportsMissingDir(t *testing.T) {
 	t.Parallel()
 
-	err := zipDir(newEpisodeArchive(io.Discard), filepath.Join(t.TempDir(), "missing"))
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	err = zipEpisode(newEpisodeArchive(io.Discard), root, "missing")
 	require.Error(t, err)
 }
 
@@ -777,6 +785,58 @@ func TestDownloadFileHandler(t *testing.T) {
 		rec := serveHTTP(srv, req)
 
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+}
+
+func TestDownloadHandlers_StayInsideRecordingsDir(t *testing.T) {
+	const secret = "outside the recordings dir"
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.mp3"), []byte(secret), 0o600))
+
+	dir := setupTestDir(t)
+	// an episode directory that is a link to a directory elsewhere
+	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "777")))
+	// a file inside a real episode that links out of the recordings dir
+	require.NoError(t, os.Symlink(filepath.Join(outside, "secret.mp3"), filepath.Join(dir, "999", "leak.mp3")))
+	// a link that stays inside the recordings dir
+	require.NoError(t, os.Symlink(filepath.Join("..", "998", "rt998_2025-01-03.mp3"), filepath.Join(dir, "999", "alias.mp3")))
+	srv := newTestServer(t, dir)
+
+	t.Run("file linking out of the recordings dir returns 404", func(t *testing.T) {
+		rec := serveHTTP(srv, newRequest(t, "/episode/999/leak.mp3"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.NotContains(t, rec.Body.String(), secret)
+	})
+
+	t.Run("file under an episode link out of the recordings dir returns 404", func(t *testing.T) {
+		rec := serveHTTP(srv, newRequest(t, "/episode/777/secret.mp3"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.NotContains(t, rec.Body.String(), secret)
+	})
+
+	t.Run("link inside the recordings dir is still served", func(t *testing.T) {
+		rec := serveHTTP(srv, newRequest(t, "/episode/999/alias.mp3"))
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, "fake mp3 data for rt998_2025-01-03.mp3", rec.Body.String())
+	})
+
+	t.Run("episode link out of the recordings dir returns 404", func(t *testing.T) {
+		rec := serveHTTP(srv, newRequest(t, "/episode/777"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.NotContains(t, rec.Body.String(), secret)
+	})
+
+	t.Run("episode archive leaves out linked files", func(t *testing.T) {
+		rec := serveHTTP(srv, newRequest(t, "/episode/999"))
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+		require.NoError(t, err)
+		names := make([]string, 0, len(zr.File))
+		for _, f := range zr.File {
+			names = append(names, f.Name)
+		}
+		assert.ElementsMatch(t, []string{"rt999_2025-01-01.mp3", "rt999_2025-01-02.mp3"}, names)
 	})
 }
 
