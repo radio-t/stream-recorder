@@ -393,6 +393,12 @@ func TestDownloadEpisodeHandler(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 
+	t.Run("missing recordings dir returns 404", func(t *testing.T) {
+		missing := newTestServer(t, filepath.Join(t.TempDir(), "missing"))
+		rec := serveHTTP(missing, newRequest(t, "/episode/999"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
 	t.Run("regular file instead of directory returns 404", func(t *testing.T) {
 		fileDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(fileDir, "notadir"), []byte("data"), 0o600))
@@ -432,6 +438,23 @@ func TestZipDir_ReportsWriteFailure(t *testing.T) {
 	require.ErrorIs(t, err, errWriteFailed)
 	assert.Contains(t, err.Error(), "copy rt999_2025-01-01.mp3",
 		"the failure should come from copying the file, not from creating the entry")
+}
+
+func TestZipDir_ReportsUnreadableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+	require.NoError(t, os.Chmod(dir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // needs traverse permission to be deleted
+
+	err = zipDir(newEpisodeArchive(io.Discard), root)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "read dir")
 }
 
 func TestZipEpisode_ReportsMissingDir(t *testing.T) {
@@ -785,6 +808,18 @@ func TestDownloadFileHandler(t *testing.T) {
 		rec := serveHTTP(srv, req)
 
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("directory inside an episode returns 404", func(t *testing.T) {
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "999", "sub"), 0o750))
+		rec := serveHTTP(srv, newRequest(t, "/episode/999/sub"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
+	t.Run("missing recordings dir returns 404", func(t *testing.T) {
+		missing := newTestServer(t, filepath.Join(t.TempDir(), "missing"))
+		rec := serveHTTP(missing, newRequest(t, "/episode/999/rt999_2025-01-01.mp3"))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
 }
 
